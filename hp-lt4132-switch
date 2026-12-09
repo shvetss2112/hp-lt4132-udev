@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Switch the HP lt4132 (03f0:a31d) to USB configuration 3 (MBIM).
+# Safe to run any number of times.
+# Run by hp-lt4132.service (at boot, on hotplug and after resume), ordered
+# before ModemManager.service.
+set -u
+log() { echo "hp-lt4132: $*"; }
+
+find_dev() {
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        [[ -r $d/idVendor && -r $d/idProduct ]] || continue
+        if [[ $(<"$d/idVendor") == 03f0 && $(<"$d/idProduct") == a31d ]]; then
+            echo "$d"; return 0
+        fi
+    done
+    return 1
+}
+
+# No waiting for the device: ModemManager is ordered after us, so any delay
+# here delays it too. If the modem enumerates later, its udev "add" event
+# starts this service again.
+if ! dev=$(find_dev); then
+    log "modem not present, nothing to do"
+    exit 0
+fi
+
+cfg=$(<"$dev/bConfigurationValue")
+
+if [[ $cfg != 3 ]]; then
+    log "$dev is in configuration '${cfg:-none}', switching to 3 (MBIM)"
+    # Going 2 -> 3 directly fails; deconfigure first. Also covers a modem
+    # left unconfigured (empty value) by an interrupted switch.
+    echo 0 > "$dev/bConfigurationValue" 2>/dev/null || true
+    sleep 1
+    if ! echo 3 > "$dev/bConfigurationValue"; then
+        log "failed to select configuration 3"
+        exit 1
+    fi
+else
+    log "$dev already in configuration 3"
+fi
+
+# Wait for the MBIM control device (normally under a second), so that
+# ModemManager, which starts after us, sees the modem complete.
+wdm=""
+for _ in $(seq 1 20); do
+    wdm=$(find "$dev"/ -maxdepth 4 -name 'cdc-wdm*' -print -quit 2>/dev/null)
+    [[ -n $wdm ]] && break
+    sleep 0.5
+done
+if [[ -n $wdm ]]; then
+    log "MBIM control device ready: /dev/$(basename "$wdm")"
+else
+    log "warning: no cdc-wdm device appeared"
+fi
+# Let udev finish processing the new ports before ModemManager starts.
+udevadm settle --timeout=5 2>/dev/null || true
+exit 0

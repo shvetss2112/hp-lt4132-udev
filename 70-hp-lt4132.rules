@@ -1,0 +1,18 @@
+# HP lt4132 LTE/HSPA+ 4G Module (rebranded Huawei ME906s-158), USB ID 03f0:a31d
+# Installed by the hp-lt4132-udev package.
+#
+# The kernel selects USB configuration 2, which ModemManager cannot drive.
+# Instead of switching inside udev (which blocks the udev worker and races
+# with ModemManager probing), we hand the job to hp-lt4132.service. That
+# service switches to configuration 3 (MBIM) before ModemManager starts.
+
+ACTION!="add|change", GOTO="hp_lt4132_end"
+
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03f0", ATTR{idProduct}=="a31d", ATTR{bConfigurationValue}!="3", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hp-lt4132.service"
+
+# "Connected but no traffic" fix (seen on kernels >= 5.9): put the NDP at the
+# end of NCM frames. Only acts if the attribute exists and is "N".
+# (ATTR only takes "=" for assignment; ":=" makes udev log a warning.)
+SUBSYSTEM=="net", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="a31d", ATTR{cdc_ncm/ndp_to_end}=="N", ATTR{cdc_ncm/ndp_to_end}="Y"
+
+LABEL="hp_lt4132_end"

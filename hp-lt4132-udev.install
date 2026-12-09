@@ -1,0 +1,28 @@
+_running() { [ -d /run/systemd/system ]; }
+
+_apply() {
+    _running || return 0
+    systemctl daemon-reload
+    udevadm control --reload-rules 2>/dev/null || true
+    # Run the switch now, so no reboot is needed. This also starts ModemManager.
+    systemctl start --no-block hp-lt4132.service 2>/dev/null || true
+}
+
+post_install() {
+    _apply
+    echo ":: HP lt4132 fix installed and applied."
+    echo ":: ModemManager is started automatically whenever the modem is present."
+    echo ":: Check status:            hp-lt4132-check"
+    echo ":: Last shutdown slowdown:  hp-lt4132-check --shutdown"
+}
+
+post_upgrade() {
+    _apply
+}
+
+post_remove() {
+    _running || return 0
+    systemctl daemon-reload
+    udevadm control --reload-rules 2>/dev/null || true
+    echo ":: Fix removed. The modem returns to its default config after reboot."
+}

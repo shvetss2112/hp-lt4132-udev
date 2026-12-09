@@ -1,0 +1,20 @@
+[Unit]
+Description=Switch HP lt4132 LTE modem to MBIM mode
+Documentation=file:///usr/share/doc/hp-lt4132-udev/README.md
+# Pull ModemManager in even if it is not enabled, but start it only after the
+# switch: then ModemManager never probes the unusable configuration 2 (that
+# probe gets cancelled halfway when the switch happens) and finds the MBIM
+# modem on its first scan. On hotplug/resume ModemManager is already running
+# and picks the new ports up through udev by itself.
+Wants=ModemManager.service
+Before=ModemManager.service
+
+[Service]
+# Not RemainAfterExit: the unit must be able to run again on every hotplug
+# and resume, when udev asks for it.
+Type=oneshot
+ExecStart=/usr/bin/hp-lt4132-switch
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=multi-user.target

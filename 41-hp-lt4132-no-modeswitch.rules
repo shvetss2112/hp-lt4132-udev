@@ -1,0 +1,18 @@
+# HP lt4132 LTE/HSPA+ 4G Module (03f0:a31d). Installed by hp-lt4132-udev.
+#
+# Keep usb_modeswitch (40-usb_modeswitch.rules) away from this modem, if it is
+# installed. Its switch kills itself: the config change it makes triggers a
+# "change" uevent, its rule then runs "systemctl restart usb_modeswitch@...",
+# and the restart SIGTERMs the run that is halfway through. The modem is then
+# left unconfigured (bConfigurationValue empty). It would also fight
+# hp-lt4132.service over bConfigurationValue. hp-lt4132.service is the only
+# thing that switches this modem.
+#
+# "RUN=" (plain assignment) replaces the RUN list built so far for this one
+# device; later rules files can still add their own RUN entries. /usr/bin/true
+# is used instead of an empty value so that the list never holds an empty
+# command.
+
+ACTION!="add|change", GOTO="hp_lt4132_nomodeswitch_end"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03f0", ATTR{idProduct}=="a31d", RUN="/usr/bin/true"
+LABEL="hp_lt4132_nomodeswitch_end"

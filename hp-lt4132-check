@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Status and troubleshooting for the HP lt4132 (03f0:a31d) modem.
+# Usage: hp-lt4132-check                    show status
+#        sudo hp-lt4132-check --fix         switch to MBIM mode now
+#        hp-lt4132-check --timeline         this boot: switch, usb_modeswitch, ModemManager
+#        hp-lt4132-check --shutdown         show what slowed down the last shutdown
+#        sudo hp-lt4132-check --mm-debug on|off
+#                                           ModemManager debug logging (next start)
+set -u
+
+MM_DEBUG_DROPIN=/etc/systemd/system/ModemManager.service.d/99-hp-lt4132-debug.conf
+
+need_root() {
+    if [[ $EUID -ne 0 ]]; then echo "$1 needs root: sudo $0 $*"; exit 1; fi
+}
+
+case ${1:-} in
+--fix)
+    need_root --fix
+    systemctl start hp-lt4132.service
+    journalctl -b -u hp-lt4132.service -n 10 --no-pager -o cat
+    echo
+    ;;
+--timeline)
+    # Everything relevant to the modem coming up, with seconds since boot.
+    journalctl -b --no-pager -o short-monotonic 2>/dev/null \
+        | grep -Ei 'hp-lt4132|usb_modeswitch|a31d|cdc_mbim|cdc-wdm|ModemManager\[[0-9]+\]: <(msg|wrn|err)>|Started Modem Manager|Starting Modem Manager|lt4132.rules' \
+        | grep -v 'Loaded device plugin'
+    echo
+    echo "(If nothing is shown, run as root or add yourself to the systemd-journal group.)"
+    exit 0
+    ;;
+--shutdown)
+    echo "Slow or killed units during the previous shutdown (boot -1):"
+    journalctl -b -1 --no-pager -o short-monotonic 2>/dev/null \
+        | grep -Ei 'stop job|timed out|State .stop-sigterm. timed out|SIGKILL|Killing process' \
+        | tail -n 20
+    echo
+    echo "(If nothing is shown, run as root or add yourself to the systemd-journal group.)"
+    exit 0
+    ;;
+--mm-debug)
+    need_root --mm-debug "${2:-}"
+    case ${2:-} in
+    on)
+        mkdir -p "${MM_DEBUG_DROPIN%/*}"
+        printf '%s\n' '# Temporary, written by hp-lt4132-check --mm-debug on' \
+            '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/ModemManager --debug --log-level=DEBUG' \
+            > "$MM_DEBUG_DROPIN"
+        systemctl daemon-reload
+        echo "ModemManager debug logging enabled from its next start (reboot to capture boot)."
+        echo "Read it with: journalctl -b -u ModemManager -o short-monotonic"
+        echo "Turn it off:  sudo $0 --mm-debug off"
+        ;;
+    off)
+        rm -f "$MM_DEBUG_DROPIN"
+        rmdir --ignore-fail-on-non-empty "${MM_DEBUG_DROPIN%/*}" 2>/dev/null || true
+        systemctl daemon-reload
+        echo "ModemManager debug logging disabled (takes effect at its next start)."
+        ;;
+    *)
+        echo "Usage: sudo $0 --mm-debug on|off"; exit 1 ;;
+    esac
+    exit 0
+    ;;
+esac
+
+dev=""
+for d in /sys/bus/usb/devices/*; do
+    [[ -r $d/idVendor && -r $d/idProduct ]] || continue
+    if [[ $(<"$d/idVendor") == 03f0 && $(<"$d/idProduct") == a31d ]]; then
+        dev=$d; break
+    fi
+done
+
+if [[ -z $dev ]]; then
+    echo "HP lt4132 (03f0:a31d) not found on USB."
+    echo "Check that WWAN is enabled in BIOS and not blocked: rfkill list"
+    exit 1
+fi
+
+cfg=$(<"$dev/bConfigurationValue")
+echo "Device:         $dev"
+echo "USB config:     ${cfg:-<unconfigured>} (want 3 = MBIM)"
+
+net=$(ls "$dev"/*/net 2>/dev/null | grep -v : | head -n1)
+echo "Net interface:  ${net:-<none>}"
+wdm=$(find "$dev"/ -maxdepth 4 -name 'cdc-wdm*' -printf '%f\n' -quit 2>/dev/null)
+echo "MBIM control:   ${wdm:+/dev/$wdm}${wdm:-<none>}"
+
+if systemctl is-active --quiet ModemManager.service; then
+    echo "ModemManager:   running"
+    mmcli -L 2>/dev/null | sed 's/^/  /'
+    mmcli -m any 2>/dev/null \
+        | grep -Ei '^\s*\|?\s*(state|power state|access tech|signal quality)\s*:' \
+        | sed 's/^ */  /'
+else
+    echo "ModemManager:   NOT running -> sudo systemctl start ModemManager"
+fi
+[[ -e $MM_DEBUG_DROPIN ]] && echo "                (debug logging is ON: sudo $0 --mm-debug off)"
+
+if journalctl -b -q --no-pager -u 'usb_modeswitch@*' 2>/dev/null | grep -q .; then
+    echo "usb_modeswitch: ran this boot (it should not: check 41-hp-lt4132-no-modeswitch.rules)"
+fi
+
+echo "Switch service: last run this boot:"
+journalctl -b -u hp-lt4132.service -n 5 --no-pager -o cat 2>/dev/null | sed 's/^/  /'
+
+[[ $cfg == 3 ]] && exit 0 || exit 2
